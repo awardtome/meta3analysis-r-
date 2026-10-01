@@ -30,9 +30,11 @@
 #' @param rho Sampling correlation used for single-level pooling.
 #' @return A `meta3_leave_one_out` result with a complete results table.
 leave_one_out <- function(data, unit = c("effect", "study"), method = "REML",
-                          level = c("three", "single"), rho = 0.60) {
+                          level = c("three", "single"), rho = 0.60,
+                          inference = c("model", "CR2")) {
   unit <- match.arg(unit)
   level <- match.arg(level)
+  inference <- match.arg(inference)
   dat <- .complete_meta_rows(data)
   scale <- .scale_of(dat)
   if (unit == "effect" && inherits(data, "meta3_study_data")) {
@@ -49,13 +51,8 @@ leave_one_out <- function(data, unit = c("effect", "study"), method = "REML",
     }
   }
   fit_model <- function(z) {
-    if (identical(level, "single")) {
-      fit_single_level(z, method = method, tdist = TRUE, rho = rho,
-                       aggregate = TRUE, warn_few_studies = FALSE)
-    } else {
-      fit_three_level(z, method = method, tdist = TRUE,
-                      warn_few_studies = FALSE)
-    }
+    .fit_meta(z, method = method, level = level, rho = rho,
+               inference = inference, aggregate = TRUE)
   }
   full <- fit_model(dat)
   if (identical(level, "single")) rho <- full$meta3_rho

@@ -45,6 +45,24 @@ data.frame(
 
 Verify `model$test` before labeling. A z-based model's QM is chi-square, not F.
 
+When CR2 is requested, first remove missing/transformed-invalid moderator rows
+and use the retained independent-study IDs. Apply the public adapter to each
+main, moderator, spline, PET-PEESE and leave-one-out model:
+
+```r
+model <- metafor::robust(model, cluster = datMod$studyID,
+  clubSandwich = TRUE, vcov = "CR2", coef_test = "Satterthwaite",
+  conf_test = "Satterthwaite", wald_test = "HTZ")
+```
+
+Use the adapter's standard errors, confidence intervals, predictions and F
+statistics consistently. Report low denominator degrees of freedom and failures
+without reverting to ordinary inference. CR2 does not change point estimates
+or variance components and does not construct a sampling covariance matrix.
+The bundled native template defaults to ordinary inference; add these adapters
+explicitly when generating a CR2 workflow. Supplementary selection models retain
+their study-level model inference.
+
 ## Heterogeneity and LRT
 
 Compute a typical sampling variance and divide total variability into Level 3,

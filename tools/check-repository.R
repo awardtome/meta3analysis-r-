@@ -17,8 +17,8 @@ pass <- function(message) message("PASS: ", message)
 
 description <- read.dcf(file.path(root, "DESCRIPTION"))
 version <- unname(description[1, "Version"])
-if (!grepl("^[0-9]+[.][0-9]+[.][0-9]+$", version)) {
-  fail("DESCRIPTION Version is not semantic x.y.z format.")
+if (!grepl("^[0-9]+[.][0-9]+[.][0-9]+([.][0-9]+)?$", version)) {
+  fail("DESCRIPTION Version is not x.y.z or x.y.z.development format.")
 } else {
   pass(paste("DESCRIPTION version", version))
 }

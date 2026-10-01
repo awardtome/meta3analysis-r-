@@ -36,6 +36,22 @@ Do not relabel a model fitted with `test = "z"` as F.
 
 ## Heterogeneity
 
+### Optional CR2 inference
+
+Set `inference = "CR2"` in the public analysis functions. The package applies
+`metafor::robust(..., cluster = fitted_data$studyID, clubSandwich = TRUE)` with
+CR2 covariance, Satterthwaite coefficient tests/CIs and HTZ omnibus tests. The
+model's standard errors, coefficient CIs, omnibus F and predictions all use the
+same selected inference. Ordinary inference remains the default. The adapter
+does not refit or change the effect or variance estimates. It validates row
+alignment and never substitutes ordinary results when robust inference fails.
+
+The workflow propagates CR2 through the main model, continuous/categorical
+moderators, spline fits, PET-PEESE and leave-one-out refits. Study-level selection
+models retain their own inferential methods. Variance LRTs remain likelihood
+tests of model variance components. Small robust denominator degrees of freedom
+are substantive limitations, even when a coefficient is significant.
+
 Report:
 
 - Level 3 between-study variance;

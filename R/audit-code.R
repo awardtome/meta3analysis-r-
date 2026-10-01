@@ -1,7 +1,46 @@
 .dq <- function(x) {
   if (is.null(x)) return("NULL")
-  x <- gsub("\\\\", "\\\\\\\\", as.character(x))
-  paste0('"', gsub('"', '\\"', x, fixed = TRUE), '"')
+  encodeString(as.character(x), quote = '"')
+}
+
+.audit_extra_code <- function(audit) {
+  literal <- utils::capture.output(dput(audit$dots %||% list()))
+  c("# Preserve the exact additional arguments of the fitted model.",
+    paste0("auditExtraArgs <- ", paste(literal, collapse = "\n")))
+}
+
+.audit_inference_code <- function(audit) {
+  if (!identical(audit$inference, "CR2")) {
+    return("applyInference <- function(model, cluster) model")
+  }
+  c(
+    "if (!requireNamespace(\"clubSandwich\", quietly = TRUE)) stop(\"Install clubSandwich for CR2\")",
+    "applyInference <- function(model, cluster) {",
+    "  metafor::robust(model, cluster = cluster, clubSandwich = TRUE,",
+    "    vcov = \"CR2\", coef_test = \"Satterthwaite\",",
+    "    conf_test = \"Satterthwaite\", wald_test = \"HTZ\")",
+    "}",
+    "fitThree <- function(yi, V, ..., data) {",
+    "  y <- eval(substitute(yi), data, parent.frame())",
+    "  v <- eval(substitute(V), data, parent.frame())",
+    "  fit <- metafor::rma.mv(yi = y, V = v, ..., data = data)",
+    "  applyInference(fit, data$studyID)",
+    "}",
+    "fitSingle <- function(yi, vi, ..., data) {",
+    "  y <- eval(substitute(yi), data, parent.frame())",
+    "  v <- eval(substitute(vi), data, parent.frame())",
+    "  fit <- metafor::rma(yi = y, vi = v, ..., data = data)",
+    "  applyInference(fit, data$studyID)",
+    "}"
+  )
+}
+
+.audit_fit_name <- function(audit, single = FALSE) {
+  if (identical(audit$inference, "CR2")) {
+    if (single) "fitSingle" else "fitThree"
+  } else {
+    if (single) "metafor::rma" else "metafor::rma.mv"
+  }
 }
 
 .audit_header <- function(title) {
@@ -191,20 +230,21 @@
   sigma2 <- audit$sigma2 %||% c(NA, NA)
   mods <- audit$mods
   modsLine <- if (is.null(mods)) NULL else {
-    form <- if (inherits(mods, "formula")) paste(deparse(mods), collapse = " ") else
-      paste0("~ ", paste(mods, collapse = " + "))
+    form <- paste(deparse(.mods_formula(mods)), collapse = " ")
     paste0("  mods = ", form, ",")
   }
   reducedMethod <- .dq(method)
   reducedF <- useF
   c(
-    "main <- metafor::rma.mv(",
-    "  yi = yi, V = vi,",
+    .audit_extra_code(audit),
+    "main <- do.call(metafor::rma.mv, c(list(",
+    "  yi = dat$yi, V = dat$vi,",
     modsLine,
     "  random = ~ 1 | studyID/effectID,",
     paste0("  method = ", .dq(method), ", tdist = ", useF,
            ", sigma2 = c(", paste(sigma2, collapse = ", "), "), data = dat"),
-    ")",
+    "), auditExtraArgs))",
+    "main <- applyInference(main, dat$studyID)",
     "print(summary(main))",
     "mainCoef <- as.data.frame(coef(summary(main)))[1, ]",
     paste0("mainReported <- data.frame(estimate = ", back, "(mainCoef$estimate),"),
@@ -221,17 +261,19 @@
     "print(I2)",
     "",
     "# One-sided boundary LRT for each variance component",
-    "reducedL3 <- metafor::rma.mv(yi, vi,",
+    paste0("mainSigma <- c(", paste(sigma2, collapse = ", "), ")"),
+    "reducedL3 <- if (is.na(mainSigma[1])) do.call(metafor::rma.mv, c(list(yi = dat$yi, V = dat$vi,",
     modsLine,
     "  random = ~ 1 | studyID/effectID,",
-    paste0("  sigma2 = c(0, NA), method = ", reducedMethod,
-           ", tdist = ", reducedF, ", data = dat)"),
-    "reducedL2 <- metafor::rma.mv(yi, vi,",
+    paste0("  sigma2 = replace(mainSigma, 1, 0), method = ", reducedMethod,
+           ", tdist = ", reducedF, ", data = dat), auditExtraArgs)) else NULL"),
+    "reducedL2 <- if (is.na(mainSigma[2])) do.call(metafor::rma.mv, c(list(yi = dat$yi, V = dat$vi,",
     modsLine,
     "  random = ~ 1 | studyID/effectID,",
-    paste0("  sigma2 = c(NA, 0), method = ", reducedMethod,
-           ", tdist = ", reducedF, ", data = dat)"),
+    paste0("  sigma2 = replace(mainSigma, 2, 0), method = ", reducedMethod,
+           ", tdist = ", reducedF, ", data = dat), auditExtraArgs)) else NULL"),
     "lrt <- function(full, reduced) {",
+    "  if (is.null(reduced)) return(c(LRT = NA_real_, pOneSided = NA_real_))",
     "  value <- max(0, 2 * (as.numeric(logLik(full)) - as.numeric(logLik(reduced))))",
     "  c(LRT = value, pOneSided = 0.5 * pchisq(value, 1, lower.tail = FALSE))",
     "}",
@@ -244,7 +286,7 @@
     "poolStudy <- function(dat, rho = .60, keep = character()) {",
     "  if (!is.numeric(rho) || length(rho) != 1 || !is.finite(rho) || rho < 0 || rho >= 1)",
     "    stop(\"rho must be one number in [0, 1)\")",
-    "  parts <- split(dat, dat$studyID)",
+    "  parts <- split(dat, dat$studyID, drop = TRUE)",
     "  out <- do.call(rbind, lapply(parts, function(z) {",
     "    V <- outer(sqrt(z$vi), sqrt(z$vi)) * rho",
     "    diag(V) <- z$vi",
@@ -280,8 +322,7 @@
   test <- if (isTRUE(audit$f %||% TRUE)) "knha" else "z"
   mods <- audit$mods
   modsLine <- if (is.null(mods)) NULL else {
-    form <- if (inherits(mods, "formula")) paste(deparse(mods), collapse = " ") else
-      paste0("~ ", paste(mods, collapse = " + "))
+    form <- paste(deparse(.mods_formula(mods)), collapse = " ")
     paste0("  mods = ", form, ",")
   }
   keep <- if (is.null(mods)) "character()" else {
@@ -293,14 +334,16 @@
     paste0("                 piUpper = ", back, "(prediction$pi.ub)))")
   ) else character()
   c(
+    .audit_extra_code(audit),
     paste0("rho <- ", audit$rho %||% 0.60),
     paste0("studyDat <- poolStudy(dat, rho, keep = ", keep, ")"),
     "print(studyDat[, c(\"studyID\", \"effects\")])",
-    "main <- metafor::rma(",
-    "  yi = yi, vi = vi,",
+    "main <- do.call(metafor::rma, c(list(",
+    "  yi = studyDat$yi, vi = studyDat$vi,",
     modsLine,
     paste0("  method = ", .dq(method), ", test = ", .dq(test), ", data = studyDat"),
-    ")",
+    "), auditExtraArgs))",
+    "main <- applyInference(main, studyDat$studyID)",
     "print(summary(main))",
     "mainCoef <- as.data.frame(coef(summary(main)))[1, ]",
     paste0("mainReported <- data.frame(estimate = ", back, "(mainCoef$estimate),"),
@@ -310,12 +353,12 @@
     "print(data.frame(tau2 = main$tau2, tau = sqrt(main$tau2),",
     "  I2 = main$I2, H2 = main$H2, Q = main$QE, Qdf = main$k - main$p, Qp = main$QEp))",
     prediction,
-    "mainML <- metafor::rma(yi, vi,",
+    "mainML <- do.call(metafor::rma, c(list(yi = studyDat$yi, vi = studyDat$vi,",
     modsLine,
-    "  method = \"ML\", data = studyDat)",
-    "mainFE <- metafor::rma(yi, vi,",
+    "  method = \"ML\", data = studyDat), auditExtraArgs))",
+    "mainFE <- do.call(metafor::rma, c(list(yi = studyDat$yi, vi = studyDat$vi,",
     modsLine,
-    "  method = \"FE\", data = studyDat)",
+    "  method = \"FE\", data = studyDat), auditExtraArgs))",
     "lrtValue <- max(0, 2 * (as.numeric(logLik(mainML)) - as.numeric(logLik(mainFE))))",
     "print(c(LRT = lrtValue, pOneSided = 0.5 * pchisq(lrtValue, 1, lower.tail = FALSE)))"
   )
@@ -323,6 +366,7 @@
 
 .audit_single_moderator_code <- function(audit) {
   out <- character()
+  fit <- .audit_fit_name(audit, single = TRUE)
   rho <- audit$rho %||% 0.60
   if (length(audit$cont)) out <- c(out, "continuousModels <- list()")
   for (z in audit$cont) {
@@ -332,7 +376,7 @@
       paste0("studyDat <- poolStudy(dat, ", rho, ", keep = \"moderatorRaw\")"),
       "studyDat$moderatorc <- studyDat$moderatorRaw - mean(studyDat$moderatorRaw, na.rm = TRUE)",
       "dmod <- studyDat[complete.cases(studyDat[, c(\"yi\", \"vi\", \"moderatorc\")]), ]",
-      "mcont <- metafor::rma(yi, vi, mods = ~ moderatorc,",
+      paste0("mcont <- ", fit, "(yi, vi, mods = ~ moderatorc,"),
       paste0("  method = ", .dq(method), ", test = \"knha\", data = dmod)"),
       paste0("continuousModels[[", .dq(z$label), "]] <- mcont"),
       "print(summary(mcont))",
@@ -347,9 +391,9 @@
       paste0("studyDat <- poolStudy(dat, ", rho, ", keep = \"moderatorClean\")"),
       paste0("studyDat$group <- relevel(factor(studyDat$moderatorClean), ref = ", .dq(z$reference), ")"),
       "dgroup <- studyDat[!is.na(studyDat$group), ]",
-      "mgroup <- metafor::rma(yi, vi, mods = ~ group,",
+      paste0("mgroup <- ", fit, "(yi, vi, mods = ~ group,"),
       paste0("  method = ", .dq(method), ", test = \"knha\", data = dgroup)"),
-      "mgroupNoIntercept <- metafor::rma(yi, vi, mods = ~ 0 + group,",
+      paste0("mgroupNoIntercept <- ", fit, "(yi, vi, mods = ~ 0 + group,"),
       paste0("  method = ", .dq(method), ", test = \"knha\", data = dgroup)"),
       paste0("categoricalModels[[", .dq(z$label), "]] <- list(",
              "intercept = mgroup, nointercept = mgroupNoIntercept)"),
@@ -366,14 +410,14 @@
       "dspline <- dspline[complete.cases(dspline[, c(\"yi\", \"vi\", \"xcenter\")]), ]",
       paste0("dfs <- c(", dfs, ")"),
       if (isTRUE(z$include_linear))
-        "splineModels <- list(linear = metafor::rma(yi, vi, mods = ~ xcenter, method = \"ML\", test = \"knha\", data = dspline))"
+        paste0("splineModels <- list(linear = ", fit, "(yi, vi, mods = ~ xcenter, method = \"ML\", test = \"knha\", data = dspline))")
       else "splineModels <- list()",
       "for (df in dfs) {",
       "  basis <- splines::ns(dspline$xcenter, df = df)",
       "  colnames(basis) <- paste0(\"spline\", seq_len(ncol(basis)))",
       "  dfit <- cbind(dspline, basis)",
       "  form <- as.formula(paste(\"~\", paste(colnames(basis), collapse = \" + \")))",
-      "  splineModels[[paste0(\"splineDf\", df)]] <- metafor::rma(",
+      paste0("  splineModels[[paste0(\"splineDf\", df)]] <- ", fit, "("),
       "    yi, vi, mods = form, method = \"ML\", test = \"knha\", data = dfit)",
       "}",
       "fitTable <- do.call(rbind, lapply(names(splineModels), function(nm) {",
@@ -388,6 +432,7 @@
 
 .audit_moderator_code <- function(audit) {
   out <- character()
+  fit <- .audit_fit_name(audit)
   if (length(audit$cont)) out <- c(out, "continuousModels <- list()")
   for (i in seq_along(audit$cont)) {
     z <- audit$cont[[i]]
@@ -397,7 +442,7 @@
       "modc <- mod - mean(mod, na.rm = TRUE)",
       "dmod <- transform(dat, moderatorc = modc)",
       "dmod <- dmod[complete.cases(dmod[, c(\"yi\", \"vi\", \"moderatorc\")]), ]",
-      "mcont <- metafor::rma.mv(yi, vi, mods = ~ moderatorc,",
+      paste0("mcont <- ", fit, "(yi, vi, mods = ~ moderatorc,"),
       paste0("  random = ~ 1 | studyID/effectID, method = ", .dq(method), ","),
       "  tdist = TRUE, data = dmod)",
       paste0("continuousModels[[", .dq(z$label), "]] <- mcont"),
@@ -415,10 +460,10 @@
       paste0("group <- relevel(group, ref = ", .dq(z$reference), ")"),
       "dgroup <- transform(dat, group = group)",
       "dgroup <- dgroup[!is.na(dgroup$group), ]",
-      "mgroup <- metafor::rma.mv(yi, vi, mods = ~ group,",
+      paste0("mgroup <- ", fit, "(yi, vi, mods = ~ group,"),
       paste0("  random = ~ 1 | studyID/effectID, method = ", .dq(method), ","),
       "  tdist = TRUE, data = dgroup)",
-      "mgroupNoIntercept <- metafor::rma.mv(yi, vi, mods = ~ 0 + group,",
+      paste0("mgroupNoIntercept <- ", fit, "(yi, vi, mods = ~ 0 + group,"),
       paste0("  random = ~ 1 | studyID/effectID, method = ", .dq(method), ","),
       "  tdist = TRUE, data = dgroup)",
       paste0("categoricalModels[[", .dq(z$label), "]] <- list(",
@@ -436,14 +481,14 @@
       "dspline <- dspline[complete.cases(dspline[, c(\"yi\", \"vi\", \"xcenter\")]), ]",
       paste0("dfs <- c(", dfs, ")"),
       if (isTRUE(z$include_linear))
-        "splineModels <- list(linear = metafor::rma.mv(yi, vi, mods = ~ xcenter, random = ~ 1 | studyID/effectID, method = \"ML\", tdist = TRUE, data = dspline))"
+        paste0("splineModels <- list(linear = ", fit, "(yi, vi, mods = ~ xcenter, random = ~ 1 | studyID/effectID, method = \"ML\", tdist = TRUE, data = dspline))")
       else "splineModels <- list()",
       "for (df in dfs) {",
       "  basis <- splines::ns(dspline$xcenter, df = df)",
       "  colnames(basis) <- paste0(\"spline\", seq_len(ncol(basis)))",
       "  dfit <- cbind(dspline, basis)",
       "  form <- as.formula(paste(\"~\", paste(colnames(basis), collapse = \" + \")))",
-      "  splineModels[[paste0(\"splineDf\", df)]] <- metafor::rma.mv(",
+      paste0("  splineModels[[paste0(\"splineDf\", df)]] <- ", fit, "("),
       "    yi, vi, mods = form, random = ~ 1 | studyID/effectID,",
       "    method = \"ML\", tdist = TRUE, data = dfit)",
       "}",
@@ -458,6 +503,7 @@
 }
 
 .audit_bias_code <- function(audit, scale = "custom") {
+  fit <- .audit_fit_name(audit)
   if (!isTRUE(audit$bias)) return(character())
   rho <- audit$rho
   extra <- audit$extra %||% TRUE
@@ -532,10 +578,10 @@
   )
   c(.audit_header("PUBLICATION BIAS: MULTILEVEL EGGER / PET-PEESE"),
     "dbias <- transform(dat, sei = sqrt(vi), variance = vi)",
-    "pet <- metafor::rma.mv(yi, vi, mods = ~ sei,",
+    paste0("pet <- ", fit, "(yi, vi, mods = ~ sei,"),
     "  random = ~ 1 | studyID/effectID, method = \"REML\",",
     "  tdist = TRUE, data = dbias)",
-    "peese <- metafor::rma.mv(yi, vi, mods = ~ variance,",
+    paste0("peese <- ", fit, "(yi, vi, mods = ~ variance,"),
     "  random = ~ 1 | studyID/effectID, method = \"REML\",",
     "  tdist = TRUE, data = dbias)",
     "print(summary(pet)); print(summary(peese))",
@@ -548,19 +594,20 @@
 
 .audit_leave_code <- function(audit) {
   if (!isTRUE(audit$leave)) return(character())
+  fit <- .audit_fit_name(audit)
   by <- audit$leaveby %||% "both"
   method <- audit$method %||% "REML"
   effectCode <- if (by %in% c("both", "effect")) c(
-    "effectKey <- interaction(dat$studyID, dat$effectID, drop = TRUE)",
-    "effectLeave <- lapply(levels(effectKey), function(id) {",
+    "effectKey <- seq_len(nrow(dat))",
+    "effectLeave <- lapply(effectKey, function(id) {",
     "  d <- dat[effectKey != id, ]",
-    "  metafor::rma.mv(yi, vi, random = ~ 1 | studyID/effectID,",
+    paste0("  ", fit, "(yi, vi, random = ~ 1 | studyID/effectID,"),
     paste0("    method = ", .dq(method), ", tdist = TRUE, data = d)"),
     "})") else character()
   studyCode <- if (by %in% c("both", "study")) c(
-    "studyLeave <- lapply(levels(dat$studyID), function(id) {",
+    "studyLeave <- lapply(unique(as.character(dat$studyID)), function(id) {",
     "  d <- droplevels(dat[dat$studyID != id, ])",
-    "  metafor::rma.mv(yi, vi, random = ~ 1 | studyID/effectID,",
+    paste0("  ", fit, "(yi, vi, random = ~ 1 | studyID/effectID,"),
     paste0("    method = ", .dq(method), ", tdist = TRUE, data = d)"),
     "})") else character()
   c(.audit_header("LEAVE-ONE-OUT SENSITIVITY ANALYSIS"), effectCode, studyCode)
@@ -568,6 +615,7 @@
 
 .audit_single_bias_code <- function(audit, scale = "custom") {
   if (!isTRUE(audit$bias)) return(character())
+  fit <- .audit_fit_name(audit, single = TRUE)
   rho <- audit$rho %||% 0.60
   directionSetting <- audit$direction %||% "auto"
   extra <- audit$extra %||% TRUE
@@ -628,8 +676,8 @@
   c(.audit_header("SINGLE-LEVEL PUBLICATION BIAS / PET-PEESE"),
     paste0("studyDat <- poolStudy(dat, ", rho, ")"),
     "studyDat$sei <- sqrt(studyDat$vi); studyDat$variance <- studyDat$vi",
-    "pet <- metafor::rma(yi, vi, mods = ~ sei, method = \"REML\", test = \"knha\", data = studyDat)",
-    "peese <- metafor::rma(yi, vi, mods = ~ variance, method = \"REML\", test = \"knha\", data = studyDat)",
+    paste0("pet <- ", fit, "(yi, vi, mods = ~ sei, method = \"REML\", test = \"knha\", data = studyDat)"),
+    paste0("peese <- ", fit, "(yi, vi, mods = ~ variance, method = \"REML\", test = \"knha\", data = studyDat)"),
     "print(summary(pet)); print(summary(peese))",
     "print(c(F = pet$QM, df1 = pet$QMdf[1], df2 = pet$QMdf[2], p = pet$QMp))",
     "print(c(F = peese$QM, df1 = peese$QMdf[1], df2 = peese$QMdf[2], p = peese$QMp))",
@@ -640,21 +688,22 @@
 
 .audit_single_leave_code <- function(audit) {
   if (!isTRUE(audit$leave)) return(character())
+  fit <- .audit_fit_name(audit, single = TRUE)
   by <- audit$leaveby %||% "both"
   method <- audit$method %||% "REML"
   rho <- audit$rho %||% 0.60
   effectCode <- if (by %in% c("both", "effect")) c(
-    "effectKey <- interaction(dat$studyID, dat$effectID, drop = TRUE)",
-    "effectLeave <- lapply(levels(effectKey), function(id) {",
+    "effectKey <- seq_len(nrow(dat))",
+    "effectLeave <- lapply(effectKey, function(id) {",
     "  d <- dat[effectKey != id, ]",
     paste0("  pooled <- poolStudy(d, ", rho, ")"),
-    paste0("  metafor::rma(yi, vi, method = ", .dq(method), ", test = \"knha\", data = pooled)"),
+    paste0("  ", fit, "(yi, vi, method = ", .dq(method), ", test = \"knha\", data = pooled)"),
     "})") else character()
   studyCode <- if (by %in% c("both", "study")) c(
-    "studyLeave <- lapply(levels(dat$studyID), function(id) {",
+    "studyLeave <- lapply(unique(as.character(dat$studyID)), function(id) {",
     "  d <- droplevels(dat[dat$studyID != id, ])",
     paste0("  pooled <- poolStudy(d, ", rho, ")"),
-    paste0("  metafor::rma(yi, vi, method = ", .dq(method), ", test = \"knha\", data = pooled)"),
+    paste0("  ", fit, "(yi, vi, method = ", .dq(method), ", test = \"knha\", data = pooled)"),
     "})") else character()
   c(.audit_header("SINGLE-LEVEL LEAVE-ONE-OUT SENSITIVITY ANALYSIS"),
     effectCode, studyCode)
@@ -809,6 +858,10 @@ m3code <- function(x, print = TRUE, file = NULL) {
   } else {
     original_prep
   }
+  moderator_code <- if (single) .audit_single_moderator_code(audit) else .audit_moderator_code(audit)
+  bias_code <- if (single) .audit_single_bias_code(audit, .scale_of(data)) else .audit_bias_code(audit, .scale_of(data))
+  leave_code <- if (single) .audit_single_leave_code(audit) else .audit_leave_code(audit)
+  component_code <- c(moderator_code, bias_code, leave_code)
   code <- c(
     "# Reproducible underlying-package code generated by meta3level",
     paste0("# meta3level version: ", as.character(utils::packageVersion("meta3level"))),
@@ -859,12 +912,11 @@ m3code <- function(x, print = TRUE, file = NULL) {
     "}",
     .audit_header("DATA AND EFFECT-SIZE PREPARATION"),
     prep_code,
+    .audit_inference_code(audit),
     if (single) .audit_single_setup_code() else character(),
     .audit_header(mainHeader),
     if (single) .audit_single_main_code(.scale_of(data), audit) else .audit_main_code(.scale_of(data), audit),
-    if (single) .audit_single_moderator_code(audit) else .audit_moderator_code(audit),
-    if (single) .audit_single_bias_code(audit, .scale_of(data)) else .audit_bias_code(audit, .scale_of(data)),
-    if (single) .audit_single_leave_code(audit) else .audit_leave_code(audit),
+    component_code,
     .audit_header("SOFTWARE ENVIRONMENT"),
     "print(sessionInfo())"
   )

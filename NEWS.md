@@ -1,3 +1,26 @@
+# meta3level 0.6.2.9000 (development)
+
+* Preserve other fixed variance components when constraining one component
+  for an LRT; do not test components already fixed by the researcher.
+* Reject no-intercept models in the overall-effect extractor.
+
+* Centralize model-row preparation, model dispatch and inference.
+* Add optional `inference = "CR2"` to fitting, moderator, spline, PET-PEESE,
+  leave-one-out and complete-workflow APIs. Preserve the ordinary-inference
+  default. CR2 uses study clusters, Satterthwaite t tests/CIs and HTZ F tests.
+* Retain advanced model arguments such as `dfs` and optimizer controls in
+  generated audit code and reduced variance-component fits.
+* Align model metadata with rows retained after missing/transformed moderator
+  values are excluded, before creating CR2 clusters.
+* Treat character moderator specifications as literal column names.
+* Reject chi-square statistics in `m3ftest()` and fractional/non-finite spline
+  degrees of freedom. Protect conflicting model/subset overrides.
+* Escape control characters in audit string literals and use row indices for
+  leave-one-effect-out scripts so distinct identifier pairs cannot collide.
+* Reports print the selected inference explicitly and show moderator F tests
+  without duplicated ordinary model summaries.
+
+
 # meta3level 0.6.2
 
 - Added three-level and conventional random-effects workflows for correlations,

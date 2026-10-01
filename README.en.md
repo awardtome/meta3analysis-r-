@@ -130,3 +130,13 @@ usage](docs/AI_SKILL.md).
 ## License
 
 MIT. Copyright (c) 2026 awardtome.
+
+## Update (2026-10-02)
+
+Development version **0.6.2.9000** retains the existing public functions and default model inference.
+
+- Adds optional `inference = "CR2"`: study-clustered CR2, Satterthwaite coefficient tests and confidence intervals, and HTZ omnibus F tests. Requires `clubSandwich`; point estimates and variance components are unchanged.
+- Fixes moderator-row alignment, missing advanced arguments in audit scripts, variance tests that released other fixed components, and validation of literal column names, spline degrees of freedom, and F statistics.
+- Centralizes fitting and inference. All 79 tests, 391 expectations and four public examples passed. Local R CMD check reported 0 ERROR, 0 WARNING and 0 NOTE, with manual compilation disabled.
+
+Example: `m3run(dat, inference = "CR2")`. The static 0.6.2 manuals describe the previous release; consult current R help and the [refactor review](docs/REFACTOR_REVIEW.zh-CN.md) for the new arguments.

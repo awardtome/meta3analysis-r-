@@ -1,7 +1,7 @@
 Package: meta3level
 Type: Package
 Title: Automated Multilevel and Conventional Meta-Analysis Workflows
-Version: 0.6.2
+Version: 0.6.2.9000
 Authors@R: person("awardtome", role = c("aut", "cre"), email = "awardtome@users.noreply.github.com")
 Description: Provides reproducible workflows for three-level and conventional
     random-effects meta-analysis. It pools dependent effects by study when a
@@ -21,6 +21,7 @@ Imports:
     graphics,
     tools
 Suggests:
+    clubSandwich (>= 0.5.0),
     readxl,
     openxlsx,
     meta,

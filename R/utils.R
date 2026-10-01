@@ -358,7 +358,14 @@
   if (inherits(mods, "formula")) return(mods)
   if (is.character(mods)) {
     if (!length(mods)) return(NULL)
-    return(stats::as.formula(paste("~", paste(mods, collapse = " + "))))
+    if (anyNA(mods) || any(!nzchar(mods))) {
+      stop("Moderator column names must be non-empty and non-missing.", call. = FALSE)
+    }
+    # Building a language object preserves spaces, Chinese text, and operators
+    # in column names without interpreting them as R expressions.
+    terms <- lapply(mods, as.name)
+    rhs <- Reduce(function(a, b) call("+", a, b), terms)
+    return(stats::as.formula(call("~", rhs), env = parent.frame()))
   }
   stop("'mods' must be NULL, a formula, or a character vector.", call. = FALSE)
 }
@@ -366,8 +373,11 @@
 .validate_model_dots <- function(dots, protected) {
   if (!length(dots)) return(invisible(TRUE))
   dot_names <- names(dots)
-  if (is.null(dot_names) || any(!nzchar(dot_names))) {
+  if (is.null(dot_names) || anyNA(dot_names) || any(!nzchar(dot_names))) {
     stop("Additional model arguments in '...' must be named.", call. = FALSE)
+  }
+  if (anyDuplicated(dot_names)) {
+    stop("Additional model arguments must have unique names.", call. = FALSE)
   }
   conflicts <- intersect(dot_names, protected)
   if (length(conflicts)) {

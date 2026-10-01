@@ -22,7 +22,8 @@ m3prep(data, measure = c("r", "d", "g", "or", "custom"), study,
 
 m3fit(data, mods = NULL, method = "REML", f = TRUE,
   sigma2 = c(NA, NA), warn = TRUE,
-  level = c("three", "single"), rho = 0.60, ...)
+  level = c("three", "single"), rho = 0.60, ...,
+  inference = c("model", "CR2"))
 
 m3effect(model, back = TRUE)
 
@@ -54,6 +55,7 @@ m3lrt(model, data = model$meta3_data)
 \item{mods}{Moderator formula or character vector.}
 \item{method}{Estimation method.}
 \item{f}{Use metafor t/F inference.}
+\item{inference}{Use ordinary model-based inference (the default), or study-clustered CR2 inference via clubSandwich. CR2 uses Satterthwaite coefficient tests and confidence intervals and HTZ omnibus F tests.}
 \item{sigma2}{Fixed/free variance-component vector.}
 \item{warn}{Warn when fewer than ten independent studies are available.}
 \item{level}{Use three-level or conventional single-level random-effects analysis.}
@@ -63,3 +65,14 @@ m3lrt(model, data = model$meta3_data)
 \item{...}{Additional reader or model arguments.}
 }
 \value{A data frame, fitted model, or result table.}
+\details{Missing or non-finite moderator values are removed before fitting, and
+the stored model data match the fitted rows. Character moderator specifications
+are literal column names; use a formula for interactions or transformations.
+The optional CR2 mode changes inference, not point estimates or variance
+components. Ordinary and CR2 inference can be compared using the same data.
+With CR2, ordinary coefficient results are retained in meta3_model_coefficients.
+The F extractor refuses to label a chi-square statistic as F.
+Overall-effect extraction requires an intercept. Variance-component tests
+preserve other fixed components and are undefined for a component already fixed
+in the fitted model.
+Filter the input data directly instead of supplying subset through dots.}

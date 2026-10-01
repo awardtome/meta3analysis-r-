@@ -12,8 +12,9 @@
 #' @return A `meta3_continuous` result.
 moderate_continuous <- function(data, moderator, label = moderator,
                                 method = "REML", level = c("three", "single"),
-                                rho = 0.60) {
+                                rho = 0.60, inference = c("model", "CR2")) {
   level <- match.arg(level)
+  inference <- match.arg(inference)
   .assert_columns(data, moderator)
   mod_data <- data
   parsed <- .continuous_values(mod_data[[moderator]], .decimal_of(data), moderator)
@@ -34,15 +35,8 @@ moderate_continuous <- function(data, moderator, label = moderator,
   .warn_few_studies(mod_data, paste0("Continuous moderator '", label, "'"))
   center <- mean(mod_data$.moderator_raw)
   mod_data$moderator_c <- mod_data$.moderator_raw - center
-  model <- if (identical(level, "single")) {
-    fit_single_level(mod_data, mods = ~ moderator_c,
-                     method = method, tdist = TRUE, rho = rho,
-                     aggregate = FALSE, warn_few_studies = FALSE)
-  } else {
-    fit_three_level(mod_data, mods = ~ moderator_c,
-                    method = method, tdist = TRUE,
-                    warn_few_studies = FALSE)
-  }
+  model <- .fit_meta(mod_data, mods = ~ moderator_c, method = method,
+                     level = level, rho = rho, inference = inference)
   result <- list(
     level = level,
     rho = rho,
@@ -77,10 +71,10 @@ print.meta3_continuous <- function(x, ...) {
   } else if (isTRUE(x$percent_scale)) {
     cat("Percent values are analysed on the 0-100 percentage-point scale.\n")
   }
-  print(summary(x$model))
+  .print_inference(x$model)
   cat("\nReported-scale intercept (the slope remains on the analysis scale):\n")
   print(x$coefficients, row.names = FALSE)
-  .section("METAFOR F TEST")
+  .section(if (identical(x$model$meta3_inference, "CR2")) "CR2 / HTZ F TEST" else "METAFOR F TEST")
   print(x$f_test, row.names = FALSE)
   .section("ONE-SIDED VARIANCE-COMPONENT LRT")
   print(x$lrt, row.names = FALSE)
@@ -102,8 +96,10 @@ print.meta3_continuous <- function(x, ...) {
 #' @return A `meta3_categorical` result.
 moderate_categorical <- function(data, moderator, reference,
                                  label = moderator, method = "REML",
-                                 level = c("three", "single"), rho = 0.60) {
+                                 level = c("three", "single"), rho = 0.60,
+                                 inference = c("model", "CR2")) {
   level <- match.arg(level)
+  inference <- match.arg(inference)
   if (length(reference) != 1 || is.na(reference) ||
       !nzchar(trimws(as.character(reference)))) {
     stop("'reference' must be one non-missing category label.", call. = FALSE)
@@ -149,9 +145,8 @@ moderate_categorical <- function(data, moderator, reference,
   }
   mod_data$moderator_factor <- stats::relevel(mod_data$moderator_factor, ref = reference)
 
-  fit_fun <- if (identical(level, "single")) fit_single_level else fit_three_level
-  fit_args <- list(method = method, tdist = TRUE, warn_few_studies = FALSE)
-  if (identical(level, "single")) fit_args <- c(fit_args, list(rho = rho, aggregate = FALSE))
+  fit_fun <- .fit_meta
+  fit_args <- list(method = method, level = level, rho = rho, inference = inference)
   intercept_model <- do.call(fit_fun, c(list(data = mod_data, mods = ~ moderator_factor), fit_args))
   no_intercept_model <- do.call(fit_fun, c(list(data = mod_data, mods = ~ 0 + moderator_factor), fit_args))
   category_parts <- split(mod_data, mod_data$moderator_factor, drop = TRUE)
@@ -202,11 +197,11 @@ print.meta3_categorical <- function(x, ...) {
   cat("\nStudies per category:\n")
   print(x$counts_studies, row.names = FALSE)
   .section("INTERCEPT MODEL: CONTRASTS AGAINST REFERENCE")
-  print(summary(x$intercept_model))
-  .section("METAFOR OMNIBUS F TEST")
+  .print_inference(x$intercept_model)
+  .section(if (identical(x$intercept_model$meta3_inference, "CR2")) "CR2 / HTZ OMNIBUS F TEST" else "METAFOR OMNIBUS F TEST")
   print(x$f_test, row.names = FALSE)
   .section("NO-INTERCEPT MODEL: POOLED EFFECT FOR EACH CATEGORY")
-  print(summary(x$no_intercept_model))
+  .print_inference(x$no_intercept_model)
   cat("\nReported-scale group effects:\n")
   print(x$group_effects, row.names = FALSE)
   .section("ONE-SIDED VARIANCE-COMPONENT LRT")
@@ -229,11 +224,16 @@ print.meta3_categorical <- function(x, ...) {
 #' @return A `meta3_splines` result.
 compare_splines <- function(data, moderator, dfs = 1:3,
                             include_linear = TRUE, label = moderator,
-                            level = c("three", "single"), rho = 0.60) {
+                            level = c("three", "single"), rho = 0.60,
+                            inference = c("model", "CR2")) {
   level <- match.arg(level)
+  inference <- match.arg(inference)
   .assert_columns(data, moderator)
+  if (!is.numeric(dfs) || !length(dfs) || any(!is.finite(dfs)) ||
+      any(dfs < 1 | dfs != floor(dfs))) {
+    stop("All spline dfs must be positive integers.", call. = FALSE)
+  }
   dfs <- sort(unique(as.integer(dfs)))
-  if (!length(dfs) || any(dfs < 1)) stop("All spline dfs must be positive integers.", call. = FALSE)
   mod_data <- data
   parsed <- .continuous_values(mod_data[[moderator]], .decimal_of(data), moderator)
   mod_data$.moderator_raw <- parsed$values
@@ -259,9 +259,8 @@ compare_splines <- function(data, moderator, dfs = 1:3,
   mod_data$moderator_c <- mod_data$.moderator_raw - center
   models <- list()
   bases <- list()
-  fit_fun <- if (identical(level, "single")) fit_single_level else fit_three_level
-  fit_args <- list(method = "ML", tdist = TRUE, warn_few_studies = FALSE)
-  if (identical(level, "single")) fit_args <- c(fit_args, list(rho = rho, aggregate = FALSE))
+  fit_fun <- .fit_meta
+  fit_args <- list(method = "ML", level = level, rho = rho, inference = inference)
 
   if (include_linear) {
     models$linear <- do.call(fit_fun, c(list(data = mod_data, mods = ~ moderator_c), fit_args))

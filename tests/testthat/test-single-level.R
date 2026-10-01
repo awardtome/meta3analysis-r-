@@ -63,7 +63,7 @@ test_that("single-level audit code exposes pooling and runs independently", {
   ))
   code <- m3code(result, print = FALSE)
   expect_true(any(grepl("poolStudy <- function", code, fixed = TRUE)))
-  expect_true(any(grepl("metafor::rma(", code, fixed = TRUE)))
+  expect_true(any(grepl("metafor::rma(\\(|,)", code)))
   expect_false(any(grepl("metafor::rma.mv", code, fixed = TRUE)))
 
   script <- tempfile(fileext = ".R")
@@ -226,7 +226,7 @@ test_that("prepared independent data generate a runnable single-level audit", {
                 value = "g", vi = "vi")
   code <- m3code(dat, print = FALSE)
   expect_true(any(grepl("poolStudy <- function", code, fixed = TRUE)))
-  expect_true(any(grepl("metafor::rma(", code, fixed = TRUE)))
+  expect_true(any(grepl("metafor::rma(\\(|,)", code)))
   expect_false(any(grepl("metafor::rma.mv", code, fixed = TRUE)))
 })
 

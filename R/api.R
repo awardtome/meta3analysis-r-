@@ -118,19 +118,25 @@ m3prep <- function(data,
 #' @param sigma2 Fixed/free variance-component vector.
 #' @param warn Warn when fewer than ten studies are available.
 #' @param level `"three"` or `"single"`.
+#' @param inference Model-based inference or study-clustered CR2 (Satterthwaite t/CI and HTZ F).
 #' @param rho Sampling correlation used to pool dependent effects in a
 #'   single-level model.
 #' @param ... Additional arguments passed to `metafor::rma.mv()`.
 #' @return A fitted `rma.mv` model.
 m3fit <- function(data, mods = NULL, method = "REML", f = TRUE,
                   sigma2 = c(NA, NA), warn = TRUE,
-                  level = c("three", "single"), rho = 0.60, ...) {
+                  level = c("three", "single"), rho = 0.60, ...,
+                  inference = c("model", "CR2")) {
   level <- match.arg(level)
+  inference <- match.arg(inference)
+  if (identical(inference, "CR2") && !isTRUE(f)) {
+    stop("inference = 'CR2' requires f = TRUE.", call. = FALSE)
+  }
   dots <- list(...)
   protected <- if (identical(level, "single")) {
-    c("yi", "vi", "mods", "method", "test", "data", "rho", "aggregate")
+    c("yi", "vi", "mods", "method", "test", "data", "rho", "aggregate", "subset", "inference")
   } else {
-    c("yi", "V", "vi", "mods", "random", "method", "tdist", "sigma2", "data")
+    c("yi", "V", "vi", "mods", "random", "method", "tdist", "test", "sigma2", "data", "subset", "inference")
   }
   .validate_model_dots(dots, protected)
   out <- if (identical(level, "single")) {
@@ -139,17 +145,17 @@ m3fit <- function(data, mods = NULL, method = "REML", f = TRUE,
     }
     do.call(fit_single_level, c(list(
       data = data, mods = mods, method = method, tdist = f,
-      rho = rho, warn_few_studies = warn
+      rho = rho, warn_few_studies = warn, inference = inference
     ), dots))
   } else {
     do.call(fit_three_level, c(list(
       data = data, mods = mods, method = method, tdist = f,
-      sigma2 = sigma2, warn_few_studies = warn
+      sigma2 = sigma2, warn_few_studies = warn, inference = inference
     ), dots))
   }
   attr(out, "meta3_audit") <- list(type = "fit", mods = mods, method = method,
                                     f = f, sigma2 = sigma2,
-                                    level = level,
+                                    level = level, inference = inference, dots = dots,
                                     rho = if (identical(level, "single")) out$meta3_rho else rho)
   out
 }
@@ -159,6 +165,10 @@ m3fit <- function(data, mods = NULL, method = "REML", f = TRUE,
 #' @param back Transform Fisher's z back to r.
 #' @return Overall-effect table.
 m3effect <- function(model, back = TRUE) {
+  if (!is.null(model$meta3_mods) && !"intrcpt" %in% rownames(model$beta)) {
+    stop("m3effect() requires an intercept. Use the coefficients or group_effects for a no-intercept model.",
+         call. = FALSE)
+  }
   if (!is.null(model$p) && model$p > 1) {
     warning("The returned first coefficient is the model intercept, not an unconditional overall effect.",
             call. = FALSE)
@@ -200,17 +210,21 @@ m3lrt <- function(model, data = model$meta3_data) {
 #' @param name Display name.
 #' @param method Estimation method.
 #' @param level `"three"` or `"single"`.
+#' @param inference Model-based inference or study-clustered CR2 (Satterthwaite t/CI and HTZ F).
 #' @param rho Sampling correlation used for single-level pooling.
 #' @return Continuous-moderator result.
 m3cont <- function(data, var, name = var, method = "REML",
-                   level = c("three", "single"), rho = 0.60) {
+                   level = c("three", "single"), rho = 0.60,
+                   inference = c("model", "CR2")) {
   level <- match.arg(level)
+  inference <- match.arg(inference)
   out <- moderate_continuous(data, moderator = var, label = name,
-                             method = method, level = level, rho = rho)
+                             method = method, level = level, rho = rho,
+                             inference = inference)
   attr(out, "meta3_audit") <- list(
     type = "cont", cont = list(list(column = var, label = name,
                                      method = method)),
-    level = level, rho = out$rho
+    level = level, rho = out$rho, inference = inference
   )
   out
 }
@@ -222,17 +236,21 @@ m3cont <- function(data, var, name = var, method = "REML",
 #' @param name Display name.
 #' @param method Estimation method.
 #' @param level `"three"` or `"single"`.
+#' @param inference Model-based inference or study-clustered CR2 (Satterthwaite t/CI and HTZ F).
 #' @param rho Sampling correlation used for single-level pooling.
 #' @return Categorical-moderator result with intercept and no-intercept models.
 m3group <- function(data, var, ref, name = var, method = "REML",
-                    level = c("three", "single"), rho = 0.60) {
+                    level = c("three", "single"), rho = 0.60,
+                    inference = c("model", "CR2")) {
   level <- match.arg(level)
+  inference <- match.arg(inference)
   out <- moderate_categorical(data, moderator = var, reference = ref, label = name,
-                              method = method, level = level, rho = rho)
+                              method = method, level = level, rho = rho,
+                              inference = inference)
   attr(out, "meta3_audit") <- list(
     type = "group", groups = list(list(column = var, reference = ref,
                                         label = name, method = method)),
-    level = level, rho = out$rho
+    level = level, rho = out$rho, inference = inference
   )
   out
 }
@@ -244,18 +262,21 @@ m3group <- function(data, var, ref, name = var, method = "REML",
 #' @param linear Include a conventional linear model.
 #' @param name Display name.
 #' @param level `"three"` or `"single"`.
+#' @param inference Model-based inference or study-clustered CR2 (Satterthwaite t/CI and HTZ F).
 #' @param rho Sampling correlation used for single-level pooling.
 #' @return ML spline-comparison result.
 m3spline <- function(data, var, df = 1:3, linear = TRUE, name = var,
-                     level = c("three", "single"), rho = 0.60) {
+                     level = c("three", "single"), rho = 0.60,
+                     inference = c("model", "CR2")) {
   level <- match.arg(level)
+  inference <- match.arg(inference)
   out <- compare_splines(data, moderator = var, dfs = df,
                          include_linear = linear, label = name,
-                         level = level, rho = rho)
+                         level = level, rho = rho, inference = inference)
   attr(out, "meta3_audit") <- list(
     type = "spline", spline = list(list(column = var, dfs = df,
                                          include_linear = linear, label = name)),
-    level = level, rho = out$rho
+    level = level, rho = out$rho, inference = inference
   )
   out
 }
@@ -284,19 +305,21 @@ m3study <- function(data, rho = 0.60, keep = character()) {
 #' @param extra Run supplementary study-level methods.
 #' @param direction Selection direction.
 #' @param level `"three"` or `"single"`.
+#' @param inference Model-based inference or study-clustered CR2 (Satterthwaite t/CI and HTZ F).
 #' @return Publication-bias result.
 m3bias <- function(data, rho = 0.60, extra = TRUE,
                    direction = c("auto", "greater", "less", "two.sided"),
-                   level = c("three", "single")) {
+                   level = c("three", "single"), inference = c("model", "CR2")) {
   direction <- match.arg(direction)
   level <- match.arg(level)
+  inference <- match.arg(inference)
   out <- publication_bias(
     data, rho = rho, supplementary = extra,
-    alternative = direction, level = level
+    alternative = direction, level = level, inference = inference
   )
   attr(out, "meta3_audit") <- list(
     type = "bias", bias = TRUE, rho = out$rho,
-    extra = extra, direction = direction, level = level
+    extra = extra, direction = direction, level = level, inference = inference
   )
   out
 }
@@ -306,17 +329,20 @@ m3bias <- function(data, rho = 0.60, extra = TRUE,
 #' @param by Omit one effect or one study at a time.
 #' @param method Estimation method.
 #' @param level `"three"` or `"single"`.
+#' @param inference Model-based inference or study-clustered CR2 (Satterthwaite t/CI and HTZ F).
 #' @param rho Sampling correlation used for single-level pooling.
 #' @return Leave-one-out result.
 m3leave <- function(data, by = c("effect", "study"), method = "REML",
-                    level = c("three", "single"), rho = 0.60) {
+                    level = c("three", "single"), rho = 0.60,
+                    inference = c("model", "CR2")) {
   by <- match.arg(by)
   level <- match.arg(level)
+  inference <- match.arg(inference)
   out <- leave_one_out(data, unit = by, method = method,
-                       level = level, rho = rho)
+                       level = level, rho = rho, inference = inference)
   attr(out, "meta3_audit") <- list(
     type = "leave", leave = TRUE, leaveby = by, method = method,
-    level = level, rho = out$rho
+    level = level, rho = out$rho, inference = inference
   )
   out
 }
@@ -407,6 +433,7 @@ m3leave <- function(data, by = c("effect", "study"), method = "REML",
 #' @param leave Run both leave-one-out analyses.
 #' @param rho Assumed within-study sampling correlation.
 #' @param level `"three"` or `"single"`.
+#' @param inference Model-based inference or study-clustered CR2 (Satterthwaite t/CI and HTZ F).
 #' @param show Print the complete report.
 #' @param keep Continue optional analyses when one component fails.
 #' @param code Print underlying-package audit code after the results.
@@ -414,8 +441,10 @@ m3leave <- function(data, by = c("effect", "study"), method = "REML",
 m3run <- function(data, cont = NULL, groups = NULL, spline = NULL,
                   bias = TRUE, leave = TRUE, rho = 0.60,
                   level = c("three", "single"),
-                  show = TRUE, keep = TRUE, code = FALSE) {
+                  show = TRUE, keep = TRUE, code = FALSE,
+                  inference = c("model", "CR2")) {
   level <- match.arg(level)
+  inference <- match.arg(inference)
   contspec <- .m3specs(cont, "cont")
   groupspec <- .m3specs(groups, "group")
   splinespec <- .m3specs(spline, "spline")
@@ -429,7 +458,7 @@ m3run <- function(data, cont = NULL, groups = NULL, spline = NULL,
     rho = rho,
     level = level,
     console = FALSE,
-    continue_on_error = keep
+    continue_on_error = keep, inference = inference
   )
   actualrho <- out$main$rho
   out <- list(
@@ -444,7 +473,7 @@ m3run <- function(data, cont = NULL, groups = NULL, spline = NULL,
   attr(out, "meta3_audit") <- list(
     type = "workflow", cont = contspec, groups = groupspec, spline = splinespec,
     bias = bias, leave = leave, leaveby = "both", rho = actualrho, keep = keep,
-    extra = TRUE, direction = "auto", level = level
+    extra = TRUE, direction = "auto", level = level, inference = inference
   )
   class(out) <- "meta3_workflow"
   if (show) print(out)

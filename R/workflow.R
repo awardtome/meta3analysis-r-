@@ -1,56 +1,54 @@
 .run_continuous_specs <- function(data, specs, continue_on_error = TRUE,
-                                  level = "three", rho = 0.60) {
+                                  level = "three", rho = 0.60, inference = "model") {
   if (is.null(specs)) return(list())
   if (is.character(specs)) {
     specs <- lapply(specs, function(column) list(column = column, label = column))
   }
-  stats::setNames(lapply(specs, function(spec) {
-    if (is.null(spec$column)) stop("Each continuous specification requires 'column'.", call. = FALSE)
-    spec$moderator <- spec$column
-    spec$column <- NULL
-    spec$level <- level
-    spec$rho <- rho
-    expr <- quote(do.call(moderate_continuous, c(list(data = data), spec)))
-    if (continue_on_error) .result_or_error(eval(expr), paste0("continuous moderator: ", spec$label %||% spec$moderator)) else eval(expr)
-  }), vapply(specs, function(z) z$label %||% z$column, character(1)))
+  .run_specs(data, specs, moderate_continuous, "continuous", continue_on_error,
+              level, rho, inference)
 }
 
 `%||%` <- function(x, y) if (is.null(x)) y else x
 
 .run_categorical_specs <- function(data, specs, continue_on_error = TRUE,
-                                   level = "three", rho = 0.60) {
+                                   level = "three", rho = 0.60, inference = "model") {
   if (is.null(specs)) return(list())
   if (!is.list(specs) || any(!vapply(specs, is.list, logical(1)))) {
     stop("Categorical specifications must be a list of lists with column and reference.", call. = FALSE)
   }
+  .run_specs(data, specs, moderate_categorical, "categorical", continue_on_error,
+              level, rho, inference)
+}
+
+.run_specs <- function(data, specs, fun, type, continue_on_error,
+                        level, rho, inference) {
   stats::setNames(lapply(specs, function(spec) {
-    if (is.null(spec$column) || is.null(spec$reference)) {
+    if (is.null(spec$column)) {
+      stop("Each ", type, " specification requires 'column'.", call. = FALSE)
+    }
+    if (identical(type, "categorical") && is.null(spec$reference)) {
       stop("Each categorical specification requires 'column' and 'reference'.", call. = FALSE)
     }
     spec$moderator <- spec$column
     spec$column <- NULL
     spec$level <- level
     spec$rho <- rho
-    expr <- quote(do.call(moderate_categorical, c(list(data = data), spec)))
-    if (continue_on_error) .result_or_error(eval(expr), paste0("categorical moderator: ", spec$label %||% spec$moderator)) else eval(expr)
+    spec$inference <- inference
+    run <- function() do.call(fun, c(list(data = data), spec))
+    if (continue_on_error) {
+      .result_or_error(run(), paste0(type, " moderator: ", spec$label %||% spec$moderator))
+    } else run()
   }), vapply(specs, function(z) z$label %||% z$column, character(1)))
 }
 
 .run_spline_specs <- function(data, specs, continue_on_error = TRUE,
-                              level = "three", rho = 0.60) {
+                              level = "three", rho = 0.60, inference = "model") {
   if (is.null(specs)) return(list())
   if (!is.list(specs) || any(!vapply(specs, is.list, logical(1)))) {
     stop("Spline specifications must be a list of lists.", call. = FALSE)
   }
-  stats::setNames(lapply(specs, function(spec) {
-    if (is.null(spec$column)) stop("Each spline specification requires 'column'.", call. = FALSE)
-    spec$moderator <- spec$column
-    spec$column <- NULL
-    spec$level <- level
-    spec$rho <- rho
-    expr <- quote(do.call(compare_splines, c(list(data = data), spec)))
-    if (continue_on_error) .result_or_error(eval(expr), paste0("spline moderator: ", spec$label %||% spec$moderator)) else eval(expr)
-  }), vapply(specs, function(z) z$label %||% z$column, character(1)))
+  .run_specs(data, specs, compare_splines, "spline", continue_on_error,
+              level, rho, inference)
 }
 
 #' Run an automated three-level meta-analysis workflow
@@ -78,14 +76,13 @@ run_meta_workflow <- function(data,
                               rho = 0.60,
                               level = c("three", "single"),
                               console = TRUE,
-                              continue_on_error = TRUE) {
+                              continue_on_error = TRUE,
+                              inference = c("model", "CR2")) {
   level <- match.arg(level)
+  inference <- match.arg(inference)
   dat <- .complete_meta_rows(data)
-  main_model <- if (identical(level, "single")) {
-    fit_single_level(dat, method = "REML", tdist = TRUE, rho = rho)
-  } else {
-    fit_three_level(dat, method = "REML", tdist = TRUE)
-  }
+  main_model <- .fit_meta(dat, level = level, rho = rho, inference = inference,
+                          aggregate = TRUE, warn_few_studies = TRUE)
   if (identical(level, "single")) rho <- main_model$meta3_rho
   main_data <- main_model$meta3_data
   aggregation <- main_model$meta3_aggregation
@@ -110,17 +107,17 @@ run_meta_workflow <- function(data,
   class(main) <- "meta3_main"
   result <- list(
     main = main,
-    continuous = .run_continuous_specs(dat, continuous, continue_on_error, level, rho),
-    categorical = .run_categorical_specs(dat, categorical, continue_on_error, level, rho),
-    splines = .run_spline_specs(dat, splines, continue_on_error, level, rho),
+    continuous = .run_continuous_specs(dat, continuous, continue_on_error, level, rho, inference),
+    categorical = .run_categorical_specs(dat, categorical, continue_on_error, level, rho, inference),
+    splines = .run_spline_specs(dat, splines, continue_on_error, level, rho, inference),
     publication_bias = if (publication) {
-      if (continue_on_error) .result_or_error(publication_bias(dat, rho = rho, level = level), "publication bias") else publication_bias(dat, rho = rho, level = level)
+      if (continue_on_error) .result_or_error(publication_bias(dat, rho = rho, level = level, inference = inference), "publication bias") else publication_bias(dat, rho = rho, level = level, inference = inference)
     } else NULL,
     leave_one_effect = if (leave_out) {
-      if (continue_on_error) .result_or_error(leave_one_out(dat, "effect", level = level, rho = rho), "leave-one-effect-out") else leave_one_out(dat, "effect", level = level, rho = rho)
+      if (continue_on_error) .result_or_error(leave_one_out(dat, "effect", level = level, rho = rho, inference = inference), "leave-one-effect-out") else leave_one_out(dat, "effect", level = level, rho = rho, inference = inference)
     } else NULL,
     leave_one_study = if (leave_out) {
-      if (continue_on_error) .result_or_error(leave_one_out(dat, "study", level = level, rho = rho), "leave-one-study-out") else leave_one_out(dat, "study", level = level, rho = rho)
+      if (continue_on_error) .result_or_error(leave_one_out(dat, "study", level = level, rho = rho, inference = inference), "leave-one-study-out") else leave_one_out(dat, "study", level = level, rho = rho, inference = inference)
     } else NULL
   )
   class(result) <- "meta3_workflow"

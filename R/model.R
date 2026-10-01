@@ -9,9 +9,12 @@
 #' @return A fitted `rma.mv` object with metadata used by this package.
 fit_three_level <- function(data, mods = NULL, method = "REML",
                             tdist = TRUE, sigma2 = c(NA, NA),
-                            warn_few_studies = TRUE, ...) {
+                            warn_few_studies = TRUE,
+                            inference = c("model", "CR2"), ...) {
+  inference <- match.arg(inference)
+  mods <- .mods_formula(mods)
   .assert_columns(data, c("studyID", "effectID", "yi", "vi"))
-  data <- .complete_meta_rows(data)
+  data <- .model_rows(data, mods)
   duplicate_ids <- duplicated(data.frame(
     studyID = as.character(data$studyID),
     effectID = as.character(data$effectID),
@@ -37,7 +40,6 @@ fit_three_level <- function(data, mods = NULL, method = "REML",
             call. = FALSE)
   }
   if (warn_few_studies) .warn_few_studies(data, "The three-level model")
-  mods <- .mods_formula(mods)
   args <- list(
     yi = data$yi,
     V = data$vi,
@@ -53,7 +55,10 @@ fit_three_level <- function(data, mods = NULL, method = "REML",
   model$meta3_scale <- .scale_of(data)
   model$meta3_data <- data
   model$meta3_mods <- mods
-  model
+  model$meta3_fit_args <- list(...)
+  model$meta3_sigma2 <- sigma2
+  model$meta3_level <- "three"
+  .apply_inference(model, inference)
 }
 
 #' Fit a conventional random-effects meta-analysis
@@ -62,7 +67,9 @@ fit_three_level <- function(data, mods = NULL, method = "REML",
 #' squares under the specified sampling correlation.
 fit_single_level <- function(data, mods = NULL, method = "REML",
                              tdist = TRUE, rho = 0.60,
-                             aggregate = TRUE, warn_few_studies = TRUE, ...) {
+                             aggregate = TRUE, warn_few_studies = TRUE,
+                             inference = c("model", "CR2"), ...) {
+  inference <- match.arg(inference)
   .assert_columns(data, c("studyID", "effectID", "yi", "vi"))
   input_prepooled <- inherits(data, "meta3_study_data")
   stored_rho <- attr(data, "meta3_rho", exact = TRUE)
@@ -102,7 +109,7 @@ fit_single_level <- function(data, mods = NULL, method = "REML",
            call. = FALSE)
     }
   }
-  model_data <- .complete_meta_rows(model_data, moderator_columns)
+  model_data <- .model_rows(model_data, mods)
   if (nrow(model_data) < 3) {
     stop("A conventional random-effects meta-analysis requires at least three independent studies.",
          call. = FALSE)
@@ -126,7 +133,8 @@ fit_single_level <- function(data, mods = NULL, method = "REML",
   model$meta3_rho <- rho
   model$meta3_aggregation <- attr(model_data, "meta3_aggregation", exact = TRUE)
   model$meta3_preaggregated <- input_prepooled
-  model
+  model$meta3_fit_args <- list(...)
+  .apply_inference(model, inference)
 }
 
 #' Extract the overall effect on analysis and reported scales
@@ -141,7 +149,7 @@ moderator_f_test <- function(model) {
     stop("This model has no moderator omnibus test.", call. = FALSE)
   }
   if (!model$test %in% c("t", "knha", "adhoc")) {
-    warning("The model was not fitted with t/F inference; QM is not an F statistic.", call. = FALSE)
+    stop("The model was not fitted with t/F inference; QM is not an F statistic. Refit with f = TRUE.", call. = FALSE)
   }
   df1 <- if (length(model$QMdf)) model$QMdf[1] else model$m
   df2 <- if (length(model$QMdf) > 1) model$QMdf[2] else model$ddf
@@ -209,16 +217,16 @@ single_level_prediction <- function(model) {
 #' One-sided likelihood-ratio test for tau-squared
 single_level_lrt <- function(model, data = model$meta3_data) {
   if (is.null(data)) stop("The study-level model data are required.", call. = FALSE)
-  full <- .safe(fit_single_level(
-    data, mods = model$meta3_mods, method = "ML", tdist = FALSE,
+  full <- .safe(do.call(fit_single_level, c(list(
+    data = data, mods = model$meta3_mods, method = "ML", tdist = FALSE,
     rho = model$meta3_rho %||% 0.60, aggregate = FALSE,
     warn_few_studies = FALSE
-  ))
-  reduced <- .safe(fit_single_level(
-    data, mods = model$meta3_mods, method = "FE", tdist = FALSE,
+  ), model$meta3_fit_args)))
+  reduced <- .safe(do.call(fit_single_level, c(list(
+    data = data, mods = model$meta3_mods, method = "FE", tdist = FALSE,
     rho = model$meta3_rho %||% 0.60, aggregate = FALSE,
     warn_few_studies = FALSE
-  ))
+  ), model$meta3_fit_args)))
   if (inherits(full, "meta3_error") || inherits(reduced, "meta3_error")) {
     message <- if (inherits(full, "meta3_error")) full$message else reduced$message
     return(data.frame(component = "Between-study variance", LRT = NA_real_,
@@ -238,14 +246,23 @@ single_level_lrt <- function(model, data = model$meta3_data) {
 #' One-sided likelihood-ratio tests for variance components
 variance_lrt <- function(model, data = model$meta3_data) {
   if (is.null(data)) stop("The original model data are required.", call. = FALSE)
+  specification <- model$meta3_sigma2 %||% c(NA_real_, NA_real_)
   fit_reduced <- function(sigma) {
-    fit_three_level(data, mods = model$meta3_mods, method = model$method,
-                    tdist = identical(model$test, "t"), sigma2 = sigma,
-                    warn_few_studies = FALSE)
+    do.call(fit_three_level, c(list(data = data, mods = model$meta3_mods,
+      method = model$method, tdist = identical(model$test, "t"), sigma2 = sigma,
+      warn_few_studies = FALSE), model$meta3_fit_args))
   }
-  reduced_l3 <- .safe(fit_reduced(c(0, NA)))
-  reduced_l2 <- .safe(fit_reduced(c(NA, 0)))
+  reduced_l3 <- if (is.na(specification[1])) {
+    .safe(fit_reduced(replace(specification, 1, 0)))
+  } else NULL
+  reduced_l2 <- if (is.na(specification[2])) {
+    .safe(fit_reduced(replace(specification, 2, 0)))
+  } else NULL
   one <- function(reduced, component) {
+    if (is.null(reduced)) {
+      return(data.frame(component = component, LRT = NA_real_, df = 1,
+        p_one_sided = NA_real_, note = "Component fixed in the fitted model; no variance-component test is defined."))
+    }
     if (inherits(reduced, "meta3_error")) {
       return(data.frame(component = component, LRT = NA_real_, df = 1,
                         p_one_sided = NA_real_, note = reduced$message))
@@ -274,7 +291,7 @@ print.meta3_main <- function(x, ...) {
     cat("Effect sizes k =", x$model$k, "\n")
     cat("Studies =", length(unique(x$data$studyID)), "\n")
   }
-  print(summary(x$model))
+  .print_inference(x$model)
   .section(if (x$model$p > 1) "REPORTED-SCALE MODEL INTERCEPT" else "REPORTED-SCALE OVERALL EFFECT")
   print(x$overall, row.names = FALSE)
   .section(if (identical(level, "single")) "HETEROGENEITY" else "MULTILEVEL I2")
