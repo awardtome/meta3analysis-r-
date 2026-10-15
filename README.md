@@ -340,14 +340,3 @@ leave-one-effect-out 还能逐个删除原始效应量。若先运行 `m3study(d
 - 统一模型拟合与推断逻辑。79 项测试、391 个断言和四个公开示例通过；本地 R CMD check 为 0 ERROR、0 WARNING、0 NOTE（未编译手册）。
 
 用法示例：`m3run(dat, inference = "CR2")`。原有 0.6.2 静态说明书对应旧版；新增参数以当前 R 帮助和[重构审查记录](docs/REFACTOR_REVIEW.zh-CN.md)为准。
-
-## 心理学统计 agent 0.8.0 桌面版（2026-10-15）
-
-新增可直接安装的 Windows 64 位中文桌面软件，内置本地计算环境，可配置自己的 AI API，检测模型可选、默认关闭。
-
-- [下载 Windows 安装包](https://github.com/awardtome/meta3level/releases/download/psych-agent-v0.8.0/Psychology-Statistics-Agent-0.8.0-Setup.exe) · [版本发布与源码下载](https://github.com/awardtome/meta3level/releases/tag/psych-agent-v0.8.0) · [完整中文使用说明](agent/desktop/README.zh-CN.md)。
-- 元分析与问卷为独立入口；问卷筛选后，可进入中介调节、异质性、网络、DAG、干预和机器学习。分析提供 Excel、Word 及适用的科研图片报告。
-- 右侧“科研构思”使用“所选筛选后数据＋手动关键词”，提供调度、缺口发现、跨领域创新、方案审阅、论文阅读与报告撰写工作流，支持文献分页及可选 Svalbard 本地索引。
-- 本版为测试版；51 项软件测试、合成数据计算与中文路径安装测试通过。AI 流程采用模拟服务验证；实际使用需自行配置支持工具调用的模型服务。
-
-开发源码见 [agent/desktop](agent/desktop)，安装、数据发送范围、方法限制和长时干预任务说明见[使用说明](agent/desktop/README.zh-CN.md)。
