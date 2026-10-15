@@ -20,4 +20,5 @@
 ^examples$
 ^skills$
 ^tools$
+^agent$
 ^.*[.]log$
